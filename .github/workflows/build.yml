@@ -50,13 +50,33 @@ jobs:
             -v "$JAVA_HOME:$JAVA_HOME:ro" -e JAVA_HOME \
             --entrypoint /bin/bash ghcr.io/snapdragon-toolchain/arm64-android:v0.8 -lc '
               set -euo pipefail
-              export PATH="$JAVA_HOME/bin:$PATH"
+              # Keep the container CMake (HTP needs >= 3.22.2), but expose Ninja.
+              export PATH="$JAVA_HOME/bin:$PATH:$ANDROID_HOME/cmake/3.22.1/bin"
+              export CMAKE_GENERATOR=Ninja
+              command -v cmake
+              cmake --version
+              command -v ninja
+              ninja --version
               export HEXAGON_SDK_ROOT=/opt/hexagon/6.7.0.0
               export HEXAGON_TOOLS_ROOT="$(python3 -c '\''import json,os; root=os.environ["HEXAGON_SDK_ROOT"]; print(os.path.join(root,json.load(open(root+"/hexagon_sdk.json"))["root"]["tools"]["info"][0]["path"]))'\'')"
               test -d "$HEXAGON_TOOLS_ROOT"
               bash tools/build-htp.sh
+              test -s src/npu/assets/htp/libggml-htp-v79.so
               bash gradlew -PoeHexagon=true assembleDebug
             '
+      - name: Verify NPU library is packaged in APK
+        working-directory: project
+        shell: bash
+        run: |
+          shopt -s nullglob
+          apks=(build/outputs/apk/debug/*.apk)
+          test "${#apks[@]}" -gt 0
+          for apk in "${apks[@]}"; do
+            unzip -tq "$apk"
+            unzip -p "$apk" assets/htp/libggml-htp-v79.so > "$RUNNER_TEMP/htp-v79-packaged.so"
+            cmp src/npu/assets/htp/libggml-htp-v79.so "$RUNNER_TEMP/htp-v79-packaged.so"
+            echo "Verified v79 DSP library in $apk"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: Open-Essential-hexagon-debug-apk
