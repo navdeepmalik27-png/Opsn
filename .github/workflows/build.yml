@@ -79,6 +79,9 @@ jobs:
               test -d "$HEXAGON_TOOLS_ROOT"
               bash tools/build-htp.sh
               test -s src/npu/assets/htp/libggml-htp-v79.so
+              # Android host selector required by Qualcomm hexagon_fun.cmake.
+              sed -i "/^add_subdirectory(.*LLAMA_DIR.*llama.cpp)/i set(PREBUILT_LIB_DIR android_aarch64 CACHE STRING \"Android host prebuilts\" FORCE)" src/main/cpp/CMakeLists.txt
+              grep -n "set(PREBUILT_LIB_DIR android_aarch64" src/main/cpp/CMakeLists.txt
               bash gradlew --no-daemon -PoeHexagon=true assembleDebug --stacktrace
             '
       - name: Preserve compiled v79 DSP library even if APK build fails
