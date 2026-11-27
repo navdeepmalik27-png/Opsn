@@ -13,11 +13,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
       - name: Install Android toolchain
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1'
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          # Feed finite input; preserve sdkmanager's exit status (no yes/SIGPIPE).
+          printf 'y\n%.0s' {1..100} > "$RUNNER_TEMP/android-license-answers"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses < "$RUNNER_TEMP/android-license-answers" > "$RUNNER_TEMP/android-license-log" 2>&1 || { tail -n 30 "$RUNNER_TEMP/android-license-log"; exit 1; }
+          tail -n 3 "$RUNNER_TEMP/android-license-log"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358' 'cmake;3.22.1' < "$RUNNER_TEMP/android-license-answers"
       - name: Fetch pinned engines
         run: bash tools/fetch-engines.sh
       - name: Build DSP and APK inside Qualcomm toolchain
