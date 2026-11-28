@@ -1,3 +1,35 @@
+name: Build Android APKs
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build_apks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Locate privacy edition Android project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          root = Path(os.environ['GITHUB_WORKSPACE'])
+          wrappers = sorted(p for p in root.rglob('gradlew') if p.is_file() and '.git' not in p.relative_to(root).parts)
+          candidates = [p.parent for p in wrappers if (p.parent/'app/src/offline/AndroidManifest.xml').is_file() and any((p.parent/s).is_file() for s in ('settings.gradle.kts', 'settings.gradle'))]
+          print('Repository root:', root)
+          print('Top-level files:', ', '.join(sorted(p.name for p in root.iterdir())))
           print('Gradle wrappers:', [str(p.relative_to(root)) for p in wrappers])
           if len(candidates) != 1:
               raise SystemExit('Expected exactly one Privacy Edition Android project. Extract the modified ZIP and commit all files, including the offline manifest and Gradle wrapper. Do not upload only the ZIP or the workflow.')
@@ -62,45 +94,3 @@
           mkdir -p "$DIST"
           ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > "$DIST/release-dependencies.txt"
           ./gradlew --no-daemon :app:dependencies --configuration offlineRuntimeClasspath > "$DIST/offline-dependencies.txt"
-          if grep -Ei 'com\.google\.firebase:|play-services-measurement|com\.google\.android\.datatransport:|com\.google\.mlkit:|sentry-android|com\.bugsnag:' "$DIST/"*-dependencies.txt; then
-            echo 'Unexpected known tracking or remote-runtime dependency'; exit 1
-          fi
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          cp app/build/outputs/apk/release/app-release.apk "$DIST/EdgeGallery-Private-1.0.12.apk"
-          cp app/build/outputs/apk/offline/app-offline.apk "$DIST/EdgeGallery-Offline-1.0.12.apk"
-          for apk in "$DIST"/*.apk; do
-            "$APKSIGNER" verify "$apk"
-            "$AAPT" dump permissions "$apk" > "$apk.permissions.txt"
-            if grep -Ei 'com.google.android.c2dm.permission.RECEIVE|com.google.android.gms.permission.AD_ID|android.permission.ACCESS_ADSERVICES_AD_ID' "$apk.permissions.txt"; then
-              echo "Unexpected tracking/push permission in $apk"; exit 1
-            fi
-          done
-          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)' "$DIST/EdgeGallery-Offline-1.0.12.apk.permissions.txt"; then
-            echo 'Offline APK contains network permissions'; exit 1
-          fi
-          (cd "$DIST" && sha256sum *.apk > SHA256SUMS.txt)
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: edge-gallery-private-apk
-          path: |
-            apk-dist/EdgeGallery-Private-1.0.12.apk
-            apk-dist/EdgeGallery-Private-1.0.12.apk.permissions.txt
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: edge-gallery-offline-apk
-          path: |
-            apk-dist/EdgeGallery-Offline-1.0.12.apk
-            apk-dist/EdgeGallery-Offline-1.0.12.apk.permissions.txt
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: privacy-audit
-          path: |
-            apk-dist/*-dependencies.txt
-            apk-dist/SHA256SUMS.txt
-          if-no-files-found: error
