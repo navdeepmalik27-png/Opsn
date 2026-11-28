@@ -1,35 +1,3 @@
-name: Build Android APKs
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main, master]
-  pull_request:
-    branches: [main, master]
-
-permissions:
-  contents: read
-
-jobs:
-  build_apks:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Locate privacy edition Android project
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          root = Path(os.environ['GITHUB_WORKSPACE'])
-          wrappers = sorted(p for p in root.rglob('gradlew') if p.is_file() and '.git' not in p.relative_to(root).parts)
-          candidates = [p.parent for p in wrappers if (p.parent/'app/src/offline/AndroidManifest.xml').is_file() and any((p.parent/s).is_file() for s in ('settings.gradle.kts', 'settings.gradle'))]
-          print('Repository root:', root)
-          print('Top-level files:', ', '.join(sorted(p.name for p in root.iterdir())))
           print('Gradle wrappers:', [str(p.relative_to(root)) for p in wrappers])
           if len(candidates) != 1:
               raise SystemExit('Expected exactly one Privacy Edition Android project. Extract the modified ZIP and commit all files, including the offline manifest and Gradle wrapper. Do not upload only the ZIP or the workflow.')
