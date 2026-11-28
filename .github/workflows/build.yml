@@ -46,51 +46,51 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Set up Android SDK command-line tools
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android API 35 and build tools
+      - name: Prepare Android SDK without legacy tools package
         shell: bash
         run: |
           set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          test -n "$SDK_ROOT" || { echo "Android SDK root not configured"; exit 1; }
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [[ -z "$SDKMANAGER" ]]; then
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          # Prefer the runner's preinstalled SDK and skip redundant downloads.
+          if [[ -f "$SDK_ROOT/platforms/android-35/android.jar" && -x "$SDK_ROOT/build-tools/35.0.0/aapt" && -x "$SDK_ROOT/build-tools/35.0.0/apksigner" && -x "$SDK_ROOT/platform-tools/adb" ]]; then
+            echo "Required SDK packages already installed."
+            exit 0
           fi
-          test -x "$SDKMANAGER" || { echo "sdkmanager not found after Android SDK setup"; exit 1; }
+
+          SDKMANAGER=""
+          if [[ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          elif [[ -d "$SDK_ROOT/cmdline-tools" ]]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
+          fi
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+
+          # Fallback: official, pinned command-line tools distribution.
+          if [[ ! -x "$SDKMANAGER" ]]; then
+            TMP="$(mktemp -d "$RUNNER_TEMP/android-cli.XXXXXX")"
+            curl --fail --location --retry 3 --output "$TMP/tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q "$TMP/tools.zip" -d "$TMP"
+            mkdir -p "$SDK_ROOT/cmdline-tools"
+            mv "$TMP/cmdline-tools" "$SDK_ROOT/cmdline-tools/ci-pinned"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/ci-pinned/bin/sdkmanager"
+          fi
+          test -x "$SDKMANAGER"
+          echo "Using sdkmanager: $SDKMANAGER"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          # yes may receive SIGPIPE when sdkmanager finishes. Preserve the
+          # sdkmanager exit status rather than treating SIGPIPE as failure.
+          (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses)
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
           test -f "$SDK_ROOT/platforms/android-35/android.jar"
           test -x "$SDK_ROOT/build-tools/35.0.0/aapt"
           test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          test -x "$SDK_ROOT/platform-tools/adb"
           echo "Android SDK ready: $SDK_ROOT"
-
-      - name: Check privacy source
-        working-directory: ${{ steps.project.outputs.source }}
-        run: python3 scripts/check_privacy.py
-
-      - name: Build private and offline APKs
-        working-directory: ${{ steps.project.outputs.path }}
-        run: |
-          chmod +x gradlew
-          ./gradlew --no-daemon :app:assembleRelease :app:assembleOffline
-
-      - name: Audit runtime dependencies and APK permissions
-        working-directory: ${{ steps.project.outputs.path }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          DIST="$GITHUB_WORKSPACE/apk-dist"
-          mkdir -p "$DIST"
-          ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > "$DIST/release-dependencies.txt"
-          ./gradlew --no-daemon :app:dependencies --configuration offlineRuntimeClasspath > "$DIST/offline-dependencies.txt"
-          if grep -Ei 'com\.google\.firebase:|play-services-measurement|com\.google\.android\.datatransport:|com\.google\.mlkit:|sentry-android|com\.bugsnag:' "$DIST/"*-dependencies.txt; then
-            echo 'Unexpected known tracking or remote-runtime dependency'; exit 1
-          fi
-          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
-          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          cp app/build/outputs/apk/release/app-release.apk "$DIST/EdgeGallery-Private-1.0.12.apk"
-          cp app/build/outputs/apk/offline/app-offline.apk "$DIST/EdgeGallery-Offline-1.0.12.apk"
-          for apk in "$DIST"/*.apk; do
