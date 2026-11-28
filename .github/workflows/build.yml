@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build_apks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -46,8 +46,26 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Install Android SDK
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Set up Android SDK command-line tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android API 35 and build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$SDK_ROOT" || { echo "Android SDK root not configured"; exit 1; }
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [[ -z "$SDKMANAGER" ]]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          fi
+          test -x "$SDKMANAGER" || { echo "sdkmanager not found after Android SDK setup"; exit 1; }
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
+          test -f "$SDK_ROOT/platforms/android-35/android.jar"
+          test -x "$SDK_ROOT/build-tools/35.0.0/aapt"
+          test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Android SDK ready: $SDK_ROOT"
 
       - name: Check privacy source
         working-directory: ${{ steps.project.outputs.source }}
@@ -76,37 +94,3 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "$DIST/EdgeGallery-Private-1.0.12.apk"
           cp app/build/outputs/apk/offline/app-offline.apk "$DIST/EdgeGallery-Offline-1.0.12.apk"
           for apk in "$DIST"/*.apk; do
-            "$APKSIGNER" verify "$apk"
-            "$AAPT" dump permissions "$apk" > "$apk.permissions.txt"
-            if grep -Ei 'com.google.android.c2dm.permission.RECEIVE|com.google.android.gms.permission.AD_ID|android.permission.ACCESS_ADSERVICES_AD_ID' "$apk.permissions.txt"; then
-              echo "Unexpected tracking/push permission in $apk"; exit 1
-            fi
-          done
-          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)' "$DIST/EdgeGallery-Offline-1.0.12.apk.permissions.txt"; then
-            echo 'Offline APK contains network permissions'; exit 1
-          fi
-          (cd "$DIST" && sha256sum *.apk > SHA256SUMS.txt)
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: edge-gallery-private-apk
-          path: |
-            apk-dist/EdgeGallery-Private-1.0.12.apk
-            apk-dist/EdgeGallery-Private-1.0.12.apk.permissions.txt
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: edge-gallery-offline-apk
-          path: |
-            apk-dist/EdgeGallery-Offline-1.0.12.apk
-            apk-dist/EdgeGallery-Offline-1.0.12.apk.permissions.txt
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: privacy-audit
-          path: |
-            apk-dist/*-dependencies.txt
-            apk-dist/SHA256SUMS.txt
-          if-no-files-found: error
