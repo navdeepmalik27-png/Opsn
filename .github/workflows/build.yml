@@ -1,35 +1,3 @@
-name: Build Edge Gallery APKs from ZIP
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main, master]
-  pull_request:
-    branches: [main, master]
-
-permissions:
-  contents: read
-
-jobs:
-  build_apks:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Extract Edge Gallery source ZIP
-        id: project
-        shell: bash
-        run: |
-          set -euo pipefail
-          ARCHIVE="$GITHUB_WORKSPACE/EdgeGallery-1.0.12-Privacy-GitHub.zip"
-          if [[ ! -f "$ARCHIVE" ]]; then
-            echo "Missing archive: $ARCHIVE"
-            exit 1
-          fi
-          SOURCE_DIR="$(mktemp -d "$RUNNER_TEMP/edgegallery-source.XXXXXX")"
-          unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
-          PROJECT="$SOURCE_DIR/Android/src"
           for file in gradlew gradle/wrapper/gradle-wrapper.jar app/src/offline/AndroidManifest.xml settings.gradle.kts; do
             test -f "$PROJECT/$file" || { echo "Missing source file: $file"; exit 1; }
           done
@@ -39,7 +7,7 @@ jobs:
           echo "path=$PROJECT" >> "$GITHUB_OUTPUT"
           echo "Selected Android project: $PROJECT"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -57,40 +25,100 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          # Prefer the runner's preinstalled SDK and skip redundant downloads.
-          if [[ -f "$SDK_ROOT/platforms/android-35/android.jar" && -x "$SDK_ROOT/build-tools/35.0.0/aapt" && -x "$SDK_ROOT/build-tools/35.0.0/apksigner" && -x "$SDK_ROOT/platform-tools/adb" ]]; then
-            echo "Required SDK packages already installed."
-            exit 0
-          fi
-
-          SDKMANAGER=""
-          if [[ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]]; then
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
-          elif [[ -d "$SDK_ROOT/cmdline-tools" ]]; then
-            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -path '*/bin/sdkmanager' -print | sort -V | tail -n 1)"
-          fi
-          if [[ ! -x "$SDKMANAGER" ]]; then
+          if [[ ! -f "$SDK_ROOT/platforms/android-35/android.jar" || ! -x "$SDK_ROOT/build-tools/35.0.0/aapt" || ! -x "$SDK_ROOT/build-tools/35.0.0/apksigner" ]]; then
             SDKMANAGER="$(command -v sdkmanager || true)"
+            if [[ ! -x "$SDKMANAGER" && -d "$SDK_ROOT/cmdline-tools" ]]; then
+              SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -path '*/bin/sdkmanager' -type f | sort -V | tail -n 1)"
+            fi
+            if [[ ! -x "$SDKMANAGER" ]]; then
+              TMP="$(mktemp -d)"
+              curl -fL --retry 3 -o "$TMP/tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+              unzip -q "$TMP/tools.zip" -d "$TMP"
+              mkdir -p "$SDK_ROOT/cmdline-tools"
+              mv "$TMP/cmdline-tools" "$SDK_ROOT/cmdline-tools/ci-pinned"
+              SDKMANAGER="$SDK_ROOT/cmdline-tools/ci-pinned/bin/sdkmanager"
+            fi
+            (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses)
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0'
           fi
-
-          # Fallback: official, pinned command-line tools distribution.
-          if [[ ! -x "$SDKMANAGER" ]]; then
-            TMP="$(mktemp -d "$RUNNER_TEMP/android-cli.XXXXXX")"
-            curl --fail --location --retry 3 --output "$TMP/tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-            unzip -q "$TMP/tools.zip" -d "$TMP"
-            mkdir -p "$SDK_ROOT/cmdline-tools"
-            mv "$TMP/cmdline-tools" "$SDK_ROOT/cmdline-tools/ci-pinned"
-            SDKMANAGER="$SDK_ROOT/cmdline-tools/ci-pinned/bin/sdkmanager"
-          fi
-          test -x "$SDKMANAGER"
-          echo "Using sdkmanager: $SDKMANAGER"
-          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
-          # yes may receive SIGPIPE when sdkmanager finishes. Preserve the
-          # sdkmanager exit status rather than treating SIGPIPE as failure.
-          (set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses)
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" 'platforms;android-35' 'build-tools;35.0.0' 'platform-tools'
           test -f "$SDK_ROOT/platforms/android-35/android.jar"
           test -x "$SDK_ROOT/build-tools/35.0.0/aapt"
           test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
-          test -x "$SDK_ROOT/platform-tools/adb"
           echo "Android SDK ready: $SDK_ROOT"
+
+      - name: Check privacy source
+        working-directory: ${{ steps.project.outputs.source }}
+        run: python3 scripts/check_privacy.py
+
+      - name: Build private and offline APKs
+        working-directory: ${{ steps.project.outputs.path }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --no-scan --stacktrace :app:assembleRelease :app:assembleOffline
+
+      - name: Audit runtime dependencies and APK permissions
+        working-directory: ${{ steps.project.outputs.path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIST="$GITHUB_WORKSPACE/apk-dist"
+          mkdir -p "$DIST"
+          ./gradlew --no-daemon :app:dependencies --configuration releaseRuntimeClasspath > "$DIST/release-dependencies.txt"
+          ./gradlew --no-daemon :app:dependencies --configuration offlineRuntimeClasspath > "$DIST/offline-dependencies.txt"
+          if grep -Ei 'com\.google\.firebase:|play-services-measurement|com\.google\.android\.datatransport:|com\.google\.mlkit:|sentry-android|com\.bugsnag:' "$DIST/"*-dependencies.txt; then
+            echo 'Unexpected known tracking or remote-runtime dependency'; exit 1
+          fi
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          cp app/build/outputs/apk/release/app-release.apk "$DIST/EdgeGallery-Private-1.0.12.apk"
+          cp app/build/outputs/apk/offline/app-offline.apk "$DIST/EdgeGallery-Offline-1.0.12.apk"
+          for apk in "$DIST"/*.apk; do
+            "$APKSIGNER" verify "$apk"
+            "$AAPT" dump permissions "$apk" > "$apk.permissions.txt"
+            if grep -Ei 'com.google.android.c2dm.permission.RECEIVE|com.google.android.gms.permission.AD_ID|android.permission.ACCESS_ADSERVICES_AD_ID' "$apk.permissions.txt"; then
+              echo "Unexpected tracking/push permission in $apk"; exit 1
+            fi
+          done
+          if grep -Eq 'android\.permission\.(INTERNET|ACCESS_NETWORK_STATE)' "$DIST/EdgeGallery-Offline-1.0.12.apk.permissions.txt"; then
+            echo 'Offline APK contains network permissions'; exit 1
+          fi
+          (cd "$DIST" && sha256sum *.apk > SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@v4
+        id: private_upload
+        with:
+          name: edge-gallery-private-apk
+          path: |
+            apk-dist/EdgeGallery-Private-1.0.12.apk
+            apk-dist/EdgeGallery-Private-1.0.12.apk.permissions.txt
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        id: offline_upload
+        with:
+          name: edge-gallery-offline-apk
+          path: |
+            apk-dist/EdgeGallery-Offline-1.0.12.apk
+            apk-dist/EdgeGallery-Offline-1.0.12.apk.permissions.txt
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: privacy-audit
+          path: |
+            apk-dist/*-dependencies.txt
+            apk-dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Confirm APK artifacts were uploaded
+        env:
+          PRIVATE_ID: ${{ steps.private_upload.outputs.artifact-id }}
+          OFFLINE_ID: ${{ steps.offline_upload.outputs.artifact-id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PRIVATE_ID"
+          test -n "$OFFLINE_ID"
+          test -s apk-dist/EdgeGallery-Private-1.0.12.apk
+          test -s apk-dist/EdgeGallery-Offline-1.0.12.apk
+          echo 'Both APKs built, audited and uploaded.' >> "$GITHUB_STEP_SUMMARY"
