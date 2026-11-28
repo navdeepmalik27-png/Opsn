@@ -1,3 +1,35 @@
+name: Build Edge Gallery APKs v6
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  build_apks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract Edge Gallery source ZIP
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="$GITHUB_WORKSPACE/EdgeGallery-1.0.12-Privacy-GitHub.zip"
+          if [[ ! -f "$ARCHIVE" ]]; then
+            echo "Missing archive: $ARCHIVE"
+            exit 1
+          fi
+          SOURCE_DIR="$(mktemp -d "$RUNNER_TEMP/edgegallery-source.XXXXXX")"
+          unzip -q "$ARCHIVE" -d "$SOURCE_DIR"
+          PROJECT="$SOURCE_DIR/Android/src"
           for file in gradlew gradle/wrapper/gradle-wrapper.jar app/src/offline/AndroidManifest.xml settings.gradle.kts; do
             test -f "$PROJECT/$file" || { echo "Missing source file: $file"; exit 1; }
           done
